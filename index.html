@@ -100,19 +100,19 @@ function render(){
     if(pic)c.append(picture(pic.id));
     const stl=i.files.some(x=>/\.stl$/i.test(x.name));
     c.append(el('b',i.title),el('span',i.text.slice(0,160)),el('small',i.stage+(stl?', STL added':'')));
-    c.onclick=()=>open(i);return c;
+    c.onclick=()=>openIdea(i);return c;
   }));
   $('msg').textContent=list.length?'':ideas.length?'Nothing matches.':'No ideas yet. Press “New idea”.';
 }
 
-function open(i){
+function openIdea(i){
   cur=i||{title:'',text:'',stage:'Idea',files:[]};
   $('t').value=cur.title;$('x').value=cur.text;$('s').value=cur.stage;
   $('add').value='';$('note').textContent='';$('del').textContent='Delete';
   drawFiles();$('d').showModal();
 }
 function drawFiles(){
-  $('files').replaceChildren(...cur.files.map(f=>{
+  $('files').replaceChildren(...(cur.files||[]).map(f=>{
     const w=el('div');
     if(f.mimeType.startsWith('image/'))w.append(picture(f.id));
     const a=el('a',f.name);a.href='https://drive.google.com/file/d/'+f.id+'/view';a.target='_blank';a.rel='noopener';
@@ -155,7 +155,7 @@ $('copy').onclick=async()=>{
   try{await navigator.clipboard.writeText(text);$('note').textContent='Copied. Paste it into Claude or ChatGPT.'}
   catch{$('note').textContent='Could not copy in this browser.'}
 };
-$('new').onclick=()=>open();
+$('new').onclick=()=>openIdea();
 $('close').onclick=()=>$('d').close();
 $('q').oninput=$('f').onchange=render;
 
@@ -166,14 +166,14 @@ $('in').onclick=()=>{
   if(!cid)return $('cfg').click();
   $('msg').textContent='Opening Google sign-in…';
   if(!window.google)return $('msg').textContent='Google sign-in is still loading. Try again.';
-  google.accounts.oauth2.initTokenClient({client_id:cid,scope:'https://www.googleapis.com/auth/drive.file',
+  try { google.accounts.oauth2.initTokenClient({client_id:cid,scope:'https://www.googleapis.com/auth/drive.file',
     // Report pop-up problems instead of failing silently
     error_callback:e=>{$('msg').textContent=e.type==='popup_failed_to_open'?'Chrome blocked the sign-in pop-up. Allow pop-ups for this site, then try again.':'Sign-in stopped: '+e.type},
     callback:async r=>{
-      if(!r.access_token)return $('msg').textContent='Sign-in was not completed.';
+      if(!r.access_token)return $('msg').textContent='Sign-in failed: '+(r.error_description||r.error||'No access token');
       token=r.access_token;
       try{await load()}catch(e){$('msg').textContent=e.message}
-    }}).requestAccessToken();
+    }}).requestAccessToken(); } catch(e) { $('msg').textContent='Sign-in error: '+e.message; }
 };
 </script>
 </body>
