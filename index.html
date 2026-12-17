@@ -164,8 +164,11 @@ let cid=store.get();
 $('cfg').onclick=()=>{const v=prompt('Paste your Google OAuth Client ID',cid||'');if(v){cid=v.trim();store.set(cid)}};
 $('in').onclick=()=>{
   if(!cid)return $('cfg').click();
+  $('msg').textContent='Opening Google sign-in…';
   if(!window.google)return $('msg').textContent='Google sign-in is still loading. Try again.';
   google.accounts.oauth2.initTokenClient({client_id:cid,scope:'https://www.googleapis.com/auth/drive.file',
+    // Report pop-up problems instead of failing silently
+    error_callback:e=>{$('msg').textContent=e.type==='popup_failed_to_open'?'Chrome blocked the sign-in pop-up. Allow pop-ups for this site, then try again.':'Sign-in stopped: '+e.type},
     callback:async r=>{
       if(!r.access_token)return $('msg').textContent='Sign-in was not completed.';
       token=r.access_token;
