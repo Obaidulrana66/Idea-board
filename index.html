@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>3D Print Idea Board</title>
+<style>
+:root{color-scheme:light;--bg:#e9eef2;--card:#fff;--ink:#17232e;--mark:#ffd43b}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121a22;--card:#1d2833;--ink:#e8eef3}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;min-height:100vh;background:var(--bg) radial-gradient(#8899a655 1px,transparent 1px) 0 0/22px 22px;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1100px;margin:auto}
+input,textarea,select,button{font:inherit;color:var(--ink);background:var(--card);border:2px solid #8899a6;border-radius:8px;padding:8px 12px;max-width:100%}
+input:not([type=file]),textarea{width:100%}
+button{cursor:pointer}button:disabled{opacity:.5}
+.go{background:var(--mark);border-color:var(--mark);color:#17232e;font-weight:700}
+.bar{display:flex;gap:8px;flex-wrap:wrap}.bar #q{flex:1;width:auto;min-width:160px}
+#board{columns:240px;column-gap:16px;margin-top:16px}
+.card{display:block;width:100%;text-align:left;break-inside:avoid;margin-bottom:16px;border:0;border-top:8px solid var(--mark)}
+.card img{width:100%;display:block;border-radius:4px}
+.card b,.card span{display:block;overflow-wrap:anywhere}
+dialog{width:min(620px,94vw);max-height:90vh;background:var(--card);color:var(--ink);border:0;border-radius:12px}
+dialog>*{margin-bottom:10px}
+#files img{width:110px;border-radius:6px;display:block}
+#files div{display:flex;gap:8px;align-items:center;margin-bottom:6px;overflow-wrap:anywhere}
+a{color:inherit;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>3D Print Idea Board</h1>
+<div class="bar">
+<button class="go" id="in">Sign in with Google</button>
+<input id="q" placeholder="Search ideas or STL names" aria-label="Search">
+<select id="f" aria-label="Stage filter"><option value="">All stages</option><option>Idea</option><option>Modeling</option><option>Printed</option><option>Uploaded</option></select>
+<button id="new" disabled>New idea</button>
+<button id="cfg">Client ID</button>
+</div>
+<p id="msg">Sign in to load your ideas.</p>
+<div id="board"></div>
+</main>
+<dialog id="d">
+<input id="t" placeholder="Idea title" aria-label="Title">
+<textarea id="x" rows="6" placeholder="Notes" aria-label="Notes"></textarea>
+<select id="s" aria-label="Stage"><option>Idea</option><option>Modeling</option><option>Printed</option><option>Uploaded</option></select>
+<div id="files"></div>
+<label>Add pictures or STL <input id="add" type="file" multiple accept="image/*,.stl"></label>
+<div class="bar"><button class="go" id="save">Save idea</button><button id="copy">Copy brainstorm prompt</button><button id="del">Delete</button><button id="close">Close</button></div>
+<small id="note" role="status"></small>
+</dialog>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script>
+const $=i=>document.getElementById(i);
+const API='https://www.googleapis.com/drive/v3/files',FOLDER='application/vnd.google-apps.folder';
+let token,root,ideas=[],cur,thumbs={};
+const el=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e};
+const store={get:()=>{try{return localStorage.getItem('cid')}catch{return null}},set:v=>{try{localStorage.setItem('cid',v)}catch{}}};
+
+// Every Drive request goes through here, with the sign-in token attached
+async function api(url,opt={}){
+  const r=await fetch(url,{...opt,headers:{Authorization:'Bearer '+token,...opt.headers}});
+  if(!r.ok)throw new Error(r.status===401?'Session expired. Press Sign in again.':'Drive error '+r.status);
+  return r;
+}
+const send=(method,url,body)=>api(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
+
+// Read everything this app has created (the drive.file scope hides all other files)
+async function load(){
+  $('msg').textContent='Loading…';
+  let all=[],page='';
+  do{
+    const p=new URLSearchParams({q:'trashed=false',pageSize:1000,pageToken:page,fields:'nextPageToken,files(id,name,mimeType,parents,description,createdTime)'});
+    const j=await (await api(API+'?'+p)).json();all.push(...j.files);page=j.nextPageToken||'';
+  }while(page);
+  root=all.find(f=>f.mimeType===FOLDER&&f.name==='3D Print Ideas')?.id
+    ||(await send('POST',API,{name:'3D Print Ideas',mimeType:FOLDER})).id;
+  // One folder per idea: the name is the title, the description holds notes and stage
+  ideas=all.filter(f=>f.mimeType===FOLDER&&f.parents?.includes(root)).map(f=>{
+    let d={};try{d=JSON.parse(f.description||'{}')}catch{}
+    return {id:f.id,title:f.name,text:d.text||'',stage:d.stage||'Idea',at:f.createdTime,files:all.filter(c=>c.parents?.includes(f.id))};
+  }).sort((a,b)=>b.at.localeCompare(a.at));
+  $('new').disabled=false;render();
+}
+
+// Private pictures need the token, so download them and show a local copy
+function picture(id){
+  const m=el('img');m.alt='';
+  thumbs[id]||=api(API+'/'+id+'?alt=media').then(r=>r.blob()).then(URL.createObjectURL);
+  thumbs[id].then(u=>m.src=u).catch(()=>delete thumbs[id]);
+  return m;
+}
+
+function render(){
+  const q=$('q').value.toLowerCase(),f=$('f').value;
+  const list=ideas.filter(i=>(!f||i.stage===f)&&[i.title,i.text,...i.files.map(x=>x.name)].join(' ').toLowerCase().includes(q));
+  $('board').replaceChildren(...list.map(i=>{
+    const c=el('button');c.className='card';
+    const pic=i.files.find(x=>x.mimeType.startsWith('image/'));
+    if(pic)c.append(picture(pic.id));
+    const stl=i.files.some(x=>/\.stl$/i.test(x.name));
+    c.append(el('b',i.title),el('span',i.text.slice(0,160)),el('small',i.stage+(stl?', STL added':'')));
+    c.onclick=()=>open(i);return c;
+  }));
+  $('msg').textContent=list.length?'':ideas.length?'Nothing matches.':'No ideas yet. Press “New idea”.';
+}
+
+function open(i){
+  cur=i||{title:'',text:'',stage:'Idea',files:[]};
+  $('t').value=cur.title;$('x').value=cur.text;$('s').value=cur.stage;
+  $('add').value='';$('note').textContent='';$('del').textContent='Delete';
+  drawFiles();$('d').showModal();
+}
+function drawFiles(){
+  $('files').replaceChildren(...cur.files.map(f=>{
+    const w=el('div');
+    if(f.mimeType.startsWith('image/'))w.append(picture(f.id));
+    const a=el('a',f.name);a.href='https://drive.google.com/file/d/'+f.id+'/view';a.target='_blank';a.rel='noopener';
+    w.append(a);return w;
+  }));
+}
+
+// Resumable upload, so large STL files work too
+async function upload(file,parent){
+  const r=await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,parents:[parent]})});
+  await api(r.headers.get('Location'),{method:'PUT',body:file});
+}
+
+async function save(){
+  const picked=[...$('add').files];
+  $('save').disabled=true;$('note').textContent='Saving… keep this window open.';
+  try{
+    const body={name:$('t').value.trim()||'Untitled',description:JSON.stringify({text:$('x').value,stage:$('s').value})};
+    if(cur.id)await send('PATCH',API+'/'+cur.id,body);
+    else cur.id=(await send('POST',API,{...body,mimeType:FOLDER,parents:[root]})).id;
+    for(const [n,f] of picked.entries()){
+      $('note').textContent='Uploading '+(n+1)+' of '+picked.length+': '+f.name;
+      await upload(f,cur.id);
+    }
+    await load();$('d').close();
+  }catch(e){$('note').textContent=e.message}
+  $('save').disabled=false;
+}
+
+$('save').onclick=save;
+// Delete moves the whole idea folder to Drive trash, so it can be restored
+$('del').onclick=async()=>{
+  if(!cur.id)return $('d').close();
+  if($('del').textContent==='Delete'){$('del').textContent='Press again to delete';return}
+  try{await send('PATCH',API+'/'+cur.id,{trashed:true});$('d').close();await load()}
+  catch(e){$('note').textContent=e.message}
+};
+$('copy').onclick=async()=>{
+  const text='Brainstorm this 3D print STL idea. Give 3 variations, print tips, and a ready-to-paste OpenAI image prompt (single object, centered, chunky solid volume, white background, 3/4 angle, optimized for Meshy).\nTitle: '+$('t').value+'\nNotes: '+$('x').value;
+  try{await navigator.clipboard.writeText(text);$('note').textContent='Copied. Paste it into Claude or ChatGPT.'}
+  catch{$('note').textContent='Could not copy in this browser.'}
+};
+$('new').onclick=()=>open();
+$('close').onclick=()=>$('d').close();
+$('q').oninput=$('f').onchange=render;
+
+// The OAuth client ID is typed once per device and remembered
+let cid=store.get();
+$('cfg').onclick=()=>{const v=prompt('Paste your Google OAuth Client ID',cid||'');if(v){cid=v.trim();store.set(cid)}};
+$('in').onclick=()=>{
+  if(!cid)return $('cfg').click();
+  if(!window.google)return $('msg').textContent='Google sign-in is still loading. Try again.';
+  google.accounts.oauth2.initTokenClient({client_id:cid,scope:'https://www.googleapis.com/auth/drive.file',
+    callback:async r=>{
+      if(!r.access_token)return $('msg').textContent='Sign-in was not completed.';
+      token=r.access_token;
+      try{await load()}catch(e){$('msg').textContent=e.message}
+    }}).requestAccessToken();
+};
+</script>
+</body>
+</html>
