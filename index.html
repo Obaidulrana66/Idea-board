@@ -31,7 +31,7 @@ a{color:inherit;font-weight:700}
 <main>
 <h1>3D Print Idea Board</h1>
 <div class="bar">
-<button class="go" id="in">Sign in with Google</button>
+<button class="go" id="in">Sign in with Google</button><button id="out" hidden>Sign out</button>
 <input id="q" placeholder="Search ideas or STL names" aria-label="Search">
 <select id="f" aria-label="Stage filter"><option value="">All stages</option><option>Idea</option><option>Modeling</option><option>Printed</option><option>Uploaded</option></select>
 <button id="new" disabled>New idea</button>
@@ -60,6 +60,7 @@ const store={get:()=>{try{return localStorage.getItem('cid')}catch{return null}}
 // Every Drive request goes through here, with the sign-in token attached
 async function api(url,opt={}){
   const r=await fetch(url,{...opt,headers:{Authorization:'Bearer '+token,...opt.headers}});
+  if(r.status===401)clearSession('Session expired. Press Sign in again.');
   if(!r.ok)throw new Error(r.status===401?'Session expired. Press Sign in again.':'Drive error '+r.status);
   return r;
 }
@@ -67,14 +68,17 @@ const send=(method,url,body)=>api(url,{method,headers:{'Content-Type':'applicati
 
 // Read everything this app has created (the drive.file scope hides all other files)
 async function load(){
+  const loadingToken=token;
   $('msg').textContent='Loading…';
   let all=[],page='';
   do{
     const p=new URLSearchParams({q:'trashed=false',pageSize:1000,pageToken:page,fields:'nextPageToken,files(id,name,mimeType,parents,description,createdTime)'});
     const j=await (await api(API+'?'+p)).json();all.push(...j.files);page=j.nextPageToken||'';
   }while(page);
+  if(token!==loadingToken)return;
   root=all.find(f=>f.mimeType===FOLDER&&f.name==='3D Print Ideas')?.id
     ||(await send('POST',API,{name:'3D Print Ideas',mimeType:FOLDER})).id;
+  if(token!==loadingToken)return;
   // One folder per idea: the name is the title, the description holds notes and stage
   ideas=all.filter(f=>f.mimeType===FOLDER&&f.parents?.includes(root)).map(f=>{
     let d={};try{d=JSON.parse(f.description||'{}')}catch{}
@@ -92,6 +96,7 @@ function picture(id){
 }
 
 function render(){
+  if(!token)return;
   const q=$('q').value.toLowerCase(),f=$('f').value;
   const list=ideas.filter(i=>(!f||i.stage===f)&&[i.title,i.text,...i.files.map(x=>x.name)].join(' ').toLowerCase().includes(q));
   $('board').replaceChildren(...list.map(i=>{
@@ -159,22 +164,45 @@ $('new').onclick=()=>openIdea();
 $('close').onclick=()=>$('d').close();
 $('q').oninput=$('f').onchange=render;
 
-// The OAuth client ID is typed once per device and remembered
-let cid=store.get();
-$('cfg').onclick=()=>{const v=prompt('Paste your Google OAuth Client ID',cid||'');if(v){cid=v.trim();store.set(cid)}};
+// Restore only unexpired tokens in this browser tab.
+let cid=store.get(), expiryTimer, generation=0;
+const sessionKey='idea-board.oauth.session.v1';
+function clearSession(message='Signed out.'){
+  generation++; clearTimeout(expiryTimer); token=null; root=null; ideas=[];
+  for(const p of Object.values(thumbs))Promise.resolve(p).then(URL.revokeObjectURL).catch(()=>{});
+  thumbs={};
+  try{sessionStorage.removeItem(sessionKey)}catch{}
+  $('in').hidden=false; $('out').hidden=true; $('new').disabled=true;
+  $('board').replaceChildren(); if($('d').open)$('d').close(); $('msg').textContent=message;
+}
+async function activateSession(access,expires){
+  token=access; const run=++generation;
+  clearTimeout(expiryTimer);
+  try{sessionStorage.setItem(sessionKey,JSON.stringify({access,expires,cid}))}catch{}
+  $('in').hidden=true; $('out').hidden=false;
+  expiryTimer=setTimeout(()=>clearSession('Session expired. Press Sign in again.'),Math.max(0,expires-Date.now()));
+  try{await load()}catch(e){if(run===generation)$('msg').textContent=e.message}
+}
+$('out').onclick=()=>clearSession();
+$('cfg').onclick=()=>{const v=prompt('Paste your Google OAuth Client ID',cid||'');if(v&&v.trim()!==cid){clearSession();cid=v.trim();store.set(cid);$('msg').textContent='Client ID saved. Press Sign in.'}};
 $('in').onclick=()=>{
   if(!cid)return $('cfg').click();
   $('msg').textContent='Opening Google sign-in…';
-  if(!window.google)return $('msg').textContent='Google sign-in is still loading. Try again.';
-  try { google.accounts.oauth2.initTokenClient({client_id:cid,scope:'https://www.googleapis.com/auth/drive.file',
-    // Report pop-up problems instead of failing silently
-    error_callback:e=>{$('msg').textContent=e.type==='popup_failed_to_open'?'Chrome blocked the sign-in pop-up. Allow pop-ups for this site, then try again.':'Sign-in stopped: '+e.type},
-    callback:async r=>{
+  if(!window.google?.accounts?.oauth2)return $('msg').textContent='Google sign-in is still loading. Try again.';
+  const run=++generation;
+  try{google.accounts.oauth2.initTokenClient({client_id:cid,scope:'https://www.googleapis.com/auth/drive.file',
+    error_callback:e=>{if(run===generation)$('msg').textContent='Sign-in stopped: '+e.type},
+    callback:r=>{
+      if(run!==generation)return;
       if(!r.access_token)return $('msg').textContent='Sign-in failed: '+(r.error_description||r.error||'No access token');
-      token=r.access_token;
-      try{await load()}catch(e){$('msg').textContent=e.message}
-    }}).requestAccessToken(); } catch(e) { $('msg').textContent='Sign-in error: '+e.message; }
+      activateSession(r.access_token,Date.now()+Math.max(0,(Number(r.expires_in)||3600)-30)*1000);
+    }}).requestAccessToken({prompt:''});}catch(e){$('msg').textContent='Sign-in error: '+e.message}
 };
+try{
+  const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');
+  if(saved?.access&&saved.cid===cid&&saved.expires>Date.now())activateSession(saved.access,saved.expires);
+  else sessionStorage.removeItem(sessionKey);
+}catch{}
 </script>
 </body>
 </html>
